@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 NORM_TOLERANCE = 1e-6
+DATASET_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 
 
 class StoreError(RuntimeError):
@@ -73,6 +75,27 @@ def load_store(data_dir: Path) -> Store:
 
     vectors.setflags(write=False)
     return Store(vectors=vectors, ids=ids, dataset=_dataset_name(data_dir))
+
+
+def load_named_stores(default: Store | None, extra_dirs) -> dict[str, Store]:
+    """검색 요청의 dataset 이름 → 파일 기반 DB.
+
+    이름은 각 폴더 metadata.json 의 dataset 값이다 (예: heart, diabetes). 이름이 없거나 겹치면
+    어느 DB 를 검색할지 모호하므로 서버를 시작하지 않는다.
+    """
+    stores: dict[str, Store] = {}
+    if default is not None and default.dataset != "unknown":
+        stores[default.dataset] = default
+    for folder in extra_dirs:
+        store = load_store(folder)
+        if store.dataset == "unknown":
+            raise StoreError(f"{folder}/metadata.json 에 dataset 이름이 필요합니다")
+        if not DATASET_NAME.fullmatch(store.dataset):
+            raise StoreError(f"dataset 이름은 영문 소문자·숫자·_·- 32자 이하여야 합니다: {store.dataset!r}")
+        if store.dataset in stores:
+            raise StoreError(f"dataset 이름이 겹칩니다: {store.dataset}")
+        stores[store.dataset] = store
+    return stores
 
 
 def _dataset_name(data_dir: Path) -> str:

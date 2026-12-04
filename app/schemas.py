@@ -11,6 +11,7 @@ MAX_VECTOR_LENGTH = 4096
 FiniteFloat = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 DatasetId = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
 TransformerHash = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{64}$")]
+DatasetName = Annotated[str, Field(strict=True, pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")]
 
 
 class PlaintextQuery(BaseModel):
@@ -21,11 +22,15 @@ class PlaintextQuery(BaseModel):
     top_k: int = Field(default=5, ge=1)
     dataset_id: DatasetId | None = None
     transformer_hash: TransformerHash | None = None
+    dataset: DatasetName | None = None
+    """파일 기반 DB 이름 (예: heart, diabetes). 생략하면 기존처럼 활성 등록본 또는 기본 DB 를 검색한다."""
 
     @model_validator(mode="after")
     def require_ref_pair(self):
         if (self.dataset_id is None) != (self.transformer_hash is None):
             raise ValueError("dataset_id 와 transformer_hash 는 함께 지정해야 합니다.")
+        if self.dataset is not None and self.dataset_id is not None:
+            raise ValueError("dataset 과 dataset_id 는 함께 지정할 수 없습니다.")
         return self
 
 
@@ -34,6 +39,7 @@ class EncryptedQuery(BaseModel):
 
     scheme: Literal["ckks-hec3"]
     payload: str = Field(min_length=1, description="BlindMatchCore 가 만든 질의 암호문 (base64)")
+    dataset: DatasetName | None = None
 
 
 SearchRequest = Annotated[Union[PlaintextQuery, EncryptedQuery], Field(discriminator="scheme")]
