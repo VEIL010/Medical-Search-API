@@ -58,12 +58,25 @@ Interface-의 `/datasets/register`에서 CSV를 등록하고 `/datasets/`에서 
 | `VEIL_API_KEY` | 없음 | 검색·메타 API 인증 키. 등록 전용 키가 없으면 DB 등록에도 사용합니다 |
 | `VEIL_ENROLLMENT_API_KEY` | `VEIL_API_KEY` | DB를 교체할 권한의 전용 키. 둘 다 없으면 등록 API는 503입니다 |
 | `VEIL_DATASET_DIR` | `.local/datasets` | 일괄 등록 스냅샷과 활성 버전 포인터 저장 폴더 |
+| `VEIL_EXTRA_DATA_DIRS` | 없음 | 함께 적재할 다른 파이프라인 산출물 폴더. 여러 개는 `;`(Windows) 또는 `:`(macOS·Linux)로 구분 |
 | `VEIL_MAX_TOP_K` | `50` | `top_k` 상한 |
 | `VEIL_MAX_BODY_BYTES` | `67108864` | 실제 수신 본문 상한. `/v1/datasets`는 이 값과 5 MiB 중 작은 값 |
 
 `.env.example`은 설정 참고용이며 자동으로 읽지 않습니다. 키·원본 CSV·등록 벡터·기관의 전처리기는 Git에 올리지 않습니다. 기관 서비스가 다른 컴퓨터에 있다면 TLS와 접근 통제 등 배포 구성이 별도로 필요합니다. 현재 연결 검증은 loopback의 평문 테스트를 기준으로 합니다.
 
 ## API
+
+### heart + diabetes 함께 실행하기
+
+BlindMatchCore `feat/blind-match-32d`의 diabetes 실험은 **64차원** L2 정규화 벡터(전체 101,746건, 샘플 1,004건)를 씁니다. heart(32D)를 기본 DB로 두고 diabetes 산출물 폴더를 추가로 적재하면 두 DB를 한 서버에서 검색할 수 있습니다. 폴더마다 `database.npy`, `database_ids.csv`(머리글 `record_id`), `metadata.json`(`"dataset": "diabetes"`)이 있어야 합니다.
+
+```powershell
+$env:VEIL_DATA_DIR = "..\Medical-Data-Pipeline\data\processed\heart"
+$env:VEIL_EXTRA_DATA_DIRS = "..\Medical-Data-Pipeline\data\processed\diabetes"
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8200
+```
+
+검색 요청에 `"dataset": "diabetes"`를 넣으면 diabetes DB를, 생략하면 기존처럼 기본 DB(또는 활성 등록본)를 검색합니다. 그래서 heart 화면과 기존 클라이언트는 바뀌지 않습니다. 이름은 각 폴더 `metadata.json`의 `dataset` 값이며, 없거나 겹치면 서버가 시작하지 않습니다. 10만 건 DB에서도 전체 정렬 없이 Top-K만 골라 동점 규칙(먼저 등록된 기록 우선)은 그대로 지킵니다.
 
 ### `GET /health`
 
@@ -79,6 +92,10 @@ Interface-의 `/datasets/register`에서 CSV를 등록하고 `/datasets/`에서 
   "schemes": [
     {"name": "plaintext", "encrypted": false, "connected": true},
     {"name": "ckks-hec3", "encrypted": true, "connected": false}
+  ],
+  "datasets": [
+    {"name": "heart", "records": 283, "dimension": 32, "default": true},
+    {"name": "diabetes", "records": 101746, "dimension": 64, "default": false}
   ],
   "limits": {"max_top_k": 50},
   "active": null,
@@ -97,6 +114,7 @@ Interface-의 `/datasets/register`에서 CSV를 등록하고 `/datasets/`에서 
 {
   "dataset_id": "fd86cd23-27be-43a1-8801-d798a36070ca",
   "name": "합성 테스트 DB",
+  "mode": "diabetes",
   "scheme": "plaintext",
   "transformer_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "records": 2,
@@ -115,6 +133,7 @@ Interface-의 `/datasets/register`에서 CSV를 등록하고 `/datasets/`에서 
   "active": {
     "dataset_id": "fd86cd23-27be-43a1-8801-d798a36070ca",
     "name": "합성 테스트 DB",
+    "mode": "diabetes",
     "scheme": "plaintext",
     "records": 2,
     "dimension": 2,
@@ -126,7 +145,9 @@ Interface-의 `/datasets/register`에서 CSV를 등록하고 `/datasets/`에서 
 }
 ```
 
-등록은 기존 DB에 행을 덧붙이는 작업이 아니라 **새 버전을 활성 DB로 교체**하는 작업입니다. 먼저 불변 스냅샷을 완전히 저장하고 활성 포인터를 원자적으로 교체합니다. 실패하면 이전 활성 DB를 유지하며 이전 스냅샷도 보관합니다. 같은 UUID의 재등록은 `409 dataset_exists`입니다. 응답을 받지 못한 경우 `/v1/meta`로 활성 버전을 확인하세요. 한 서버 프로세스 안에서 등록을 직렬화하며, 다중 worker나 여러 프로세스의 공유 저장 폴더는 지원하지 않습니다.
+`mode` 는 등록본이 따르는 의료 속성 스키마(예: `heart` 13개, `diabetes` 15개)이며 생략하면 `heart`입니다. **활성 등록본은 모드마다 하나씩** 있습니다. diabetes 를 등록해도 heart 등록본은 그대로이고, `/v1/meta` 의 `active_by_mode` 에 모드별 활성 등록본이 나옵니다 (`active` 는 예전처럼 heart 등록본). 검색은 `dataset_id` 로 어느 모드의 활성 등록본이든 고를 수 있고, 활성 포인터 `active.json` 은 `{"modes": {"heart": "<id>", "diabetes": "<id>"}}` 형식입니다 (예전 `{"dataset_id": ...}` 도 heart 로 읽습니다).
+
+등록은 기존 DB에 행을 덧붙이는 작업이 아니라 **같은 모드의 새 버전을 활성 DB로 교체**하는 작업입니다. 먼저 불변 스냅샷을 완전히 저장하고 활성 포인터를 원자적으로 교체합니다. 실패하면 이전 활성 DB를 유지하며 이전 스냅샷도 보관합니다. 같은 UUID의 재등록은 `409 dataset_exists`입니다. 응답을 받지 못한 경우 `/v1/meta`로 활성 버전을 확인하세요. 한 서버 프로세스 안에서 등록을 직렬화하며, 다중 worker나 여러 프로세스의 공유 저장 폴더는 지원하지 않습니다.
 
 암호화 등록은 아직 지원하지 않아 `plaintext` 외의 방식은 `501 encryption_not_connected`입니다. 평문으로 자동 전환하지 않습니다.
 
@@ -154,6 +175,12 @@ Interface-의 `/datasets/register`에서 CSV를 등록하고 `/datasets/`에서 
 ```
 
 점수는 코사인 유사도이고 소수 8자리로 반올림합니다. 동점이면 먼저 등록된 기록이 앞에 옵니다. `top_k` 가 등록 기록 수보다 크면 전부 돌려줍니다.
+
+**diabetes 등 추가 DB를 검색할 때는** `dataset`에 이름을 넣습니다. 벡터 길이는 그 DB의 차원(diabetes는 64)과 같아야 하고, 적재되지 않은 이름은 `404 dataset_not_found`입니다. `dataset`과 `dataset_id`는 함께 쓸 수 없습니다(422).
+
+```json
+{"scheme": "plaintext", "dataset": "diabetes", "vector": [0.0123, "… 64개"], "top_k": 5}
+```
 
 **일괄 등록 DB를 검색할 때는** 전처리 버전이 섞이지 않도록 `dataset_id`와 `transformer_hash`를 함께 보냅니다. 두 값이 현재 활성 등록본과 정확히 같아야 합니다. 누락 또는 이전 버전이면 `409 dataset_changed`, 둘 중 하나만 보내면 `422`입니다. 등록에 사용한 동일 전처리기로 질의를 변환해야 합니다.
 
@@ -189,6 +216,7 @@ Interface-의 `/datasets/register`에서 CSV를 등록하고 `/datasets/`에서 
 | --- | --- | --- |
 | 401 | `unauthorized` | API 키가 없거나 틀림 |
 | 403 | `browser_request_rejected` | 브라우저가 등록 API를 직접 호출 |
+| 404 | `dataset_not_found` | `dataset`으로 지정한 DB가 적재되어 있지 않음 |
 | 409 | `dataset_not_registered`, `dataset_changed`, `dataset_exists` | 미등록, 전처리 버전 불일치, UUID 중복 |
 | 413 | `body_too_large` | 본문이 상한을 넘음 |
 | 415 | `json_required` | 등록 요청이 JSON이 아님 |

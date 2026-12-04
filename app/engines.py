@@ -40,11 +40,26 @@ class PlaintextEngine:
     def search(self, vector: np.ndarray, top_k: int) -> list[Hit]:
         """단위 벡터끼리의 내적 = 코사인 유사도. 동점이면 먼저 등록된 기록이 앞선다."""
         scores = self._store.vectors @ vector
-        order = np.argsort(-scores, kind="stable")[: min(top_k, self._store.size)]
+        order = top_k_order(scores, min(top_k, self._store.size))
         return [
             Hit(rank=rank, record_id=self._store.ids[index], score=round(float(scores[index]), 8))
             for rank, index in enumerate(order, start=1)
         ]
+
+
+def top_k_order(scores: np.ndarray, k: int) -> np.ndarray:
+    """점수 내림차순 상위 k 개의 행 번호. 동점이면 앞 행이 먼저다 (전체 안정 정렬과 같은 결과).
+
+    diabetes 처럼 10만 건이 넘는 DB 에서 전체 정렬을 피한다. k 번째 점수 이상인 후보만 골라
+    (점수 내림차순, 행 번호 오름차순)으로 정렬하므로 경계의 동점도 전체 정렬과 똑같이 고른다.
+    """
+    n = scores.shape[0]
+    if k >= n:
+        return np.argsort(-scores, kind="stable")
+    threshold = np.partition(scores, n - k)[n - k]
+    candidates = np.flatnonzero(scores >= threshold)
+    ranked = candidates[np.lexsort((candidates, -scores[candidates]))]
+    return ranked[:k]
 
 
 class CoreEngine:

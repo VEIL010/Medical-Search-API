@@ -29,7 +29,7 @@ from .datasets import DatasetRequest, SnapshotStore
 from .errors import ApiError, error_response as _error
 from .middleware import BodyLimitMiddleware
 from .schemas import EncryptedQuery, EncryptedResult, HitOut, PlaintextResult, SearchRequest
-from .store import NORM_TOLERANCE, Store, load_store
+from .store import NORM_TOLERANCE, Store, load_named_stores, load_store
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -47,6 +47,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ))
             if legacy_present or not settings.enrollment_key:
                 app.state.store = load_store(settings.data_dir)
+        # dataset 이름으로 고르는 파일 기반 DB (예: heart 32D, diabetes 64D)
+        app.state.named = load_named_stores(app.state.store, settings.extra_data_dirs)
         app.state.core = CoreEngine()
         yield
 
@@ -93,8 +95,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
             raise ApiError(415, "json_required", "JSON 요청이 필요합니다.")
 
-    def current_store(request: Request):
+    def current_store(request: Request, dataset: str | None = None, dataset_id: str | None = None):
+        if dataset is not None:
+            store = request.app.state.named.get(dataset)
+            if store is None:
+                raise ApiError(404, "dataset_not_found", "요청한 데이터셋이 이 서버에 적재되어 있지 않습니다.")
+            return store, None
+        if dataset_id is not None:
+            # 등록본 ID 로 지정한 검색: 모드마다 활성 등록본이 따로 있으므로 ID 로 찾는다
+            snapshot = request.app.state.datasets.find(dataset_id)
+            if snapshot is None:
+                raise ApiError(409, "dataset_changed", "요청한 등록본이 현재 활성화되어 있지 않습니다.")
+            return Store(snapshot.vectors, snapshot.ids, snapshot.manifest["name"]), snapshot.manifest
         # Capture one immutable snapshot per request so concurrent activation cannot mix IDs/vectors.
+        # dataset 도 등록본 ID 도 없으면 예전처럼 heart 등록본 → 기본 DB 순서로 쓴다.
         snapshot = request.app.state.datasets.current()
         if snapshot is not None:
             return Store(snapshot.vectors, snapshot.ids, snapshot.manifest["name"]), snapshot.manifest
@@ -111,12 +125,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "service": "veil-medical-search-api",
             "version": app.version,
             "dataset": {"name": store.dataset, "records": store.size, "dimension": store.dimension} if store else None,
+            # 검색 요청의 dataset 으로 고를 수 있는 파일 기반 DB. default 는 dataset 을 생략했을 때 쓰는 DB 다
+            "datasets": [
+                {"name": named.dataset, "records": named.size, "dimension": named.dimension,
+                 "default": manifest is None and named is store}
+                for named in request.app.state.named.values()
+            ],
             "schemes": [
                 {"name": "plaintext", "encrypted": False, "connected": store is not None},
                 {"name": "ckks-hec3", "encrypted": True, "connected": False},
             ],
             "limits": {"max_top_k": settings.max_top_k},
             "active": manifest,
+            # 모드별 활성 등록본 (예: {"heart": {...}, "diabetes": {...}}). 등록하지 않은 모드는 없다.
+            "active_by_mode": request.app.state.datasets.actives(),
             "encrypted": False,
             "mode": "local_plaintext",
         }
@@ -133,10 +155,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response_model_exclude_none=True,
     )
     def search(body: SearchRequest, request: Request):
-        store, manifest = current_store(request)
+        store, manifest = current_store(request, body.dataset, getattr(body, "dataset_id", None))
         started = time.perf_counter()
 
         if isinstance(body, EncryptedQuery):
+            if store is None:
+                raise ApiError(409, "dataset_not_registered", "먼저 데이터셋을 등록하세요.")
             try:
                 payload = base64.b64decode(body.payload, validate=True)
             except (binascii.Error, ValueError):
