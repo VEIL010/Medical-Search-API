@@ -1,13 +1,15 @@
 # VEIL Medical-Search-API
 
+VEIL은 [Blind-Match (CIKM 2024)](https://arxiv.org/abs/2408.06167)의 CKKS 기반 1:N 매칭을 의료기록 유사도 검색에 적용해 보는 연구용 프로토타입입니다. 매칭 알고리즘은 원논문의 것이고, VEIL은 그 재구현과 의료 데이터 적용을 다룹니다. 이 저장소는 그중 **평문 기준 검색 API**이며, 임상적 유용성이나 운영 수준의 보안을 주장하지 않습니다.
+
 의료기관 쪽(Interface-)에서 전처리한 벡터 DB를 일괄 등록하고 검색하는 서버입니다. 질의 벡터 또는 암호문을 받아, 활성 DB에서 가장 비슷한 기록의 ID와 유사도 점수를 돌려줍니다. CSV 읽기·열 매핑·전처리기 학습과 보관은 Interface-의 기관 서비스가 담당합니다.
 
 | 저장소 | 역할 |
 | --- | --- |
-| Interface- | 의료 속성 입력, CSV 검증·전처리, DB 등록과 검색 결과 표시 |
-| Medical-Data-Pipeline | 의료 데이터 전처리와 벡터화 |
-| **Medical-Search-API** | 벡터 DB 일괄 등록·버전 관리, 검색 요청 처리와 검색 엔진 연동 |
-| BlindMatchCore | CKKS 암호화와 HE-C³ 연산 |
+| [Interface-](https://github.com/VEIL010/Interface-) | 의료 속성 입력, CSV 검증·전처리, DB 등록과 검색 결과 표시 |
+| [Medical-Data-Pipeline](https://github.com/VEIL010/Medical-Data-Pipeline) | 의료 데이터 전처리와 벡터화 |
+| **Medical-Search-API** | 벡터 DB 일괄 등록·버전 관리, 평문 기준 검색 |
+| [BlindMatchCore](https://github.com/VEIL010/BlindMatchCore) | CKKS 암호화와 HE-C³ 연산 |
 
 ## 현재 상태
 
@@ -16,7 +18,20 @@
 | `plaintext` | 동작 | 질의 벡터 평문 | 서버 |
 | `ckks-hec3` | 미연결 (501) | 질의 암호문 | 의료기관 (점수 복호화 후) |
 
-`plaintext` 는 암호화 검색 결과와 비교할 기준값입니다. 서버가 질의 벡터를 그대로 보므로 실제 환자 데이터에는 쓰지 않습니다. `ckks-hec3` 는 요청·응답 모양만 정해 두었고, BlindMatchCore 가 준비되면 `app/engines.py` 의 `CoreEngine.match` 를 채우면 됩니다.
+`plaintext` 는 암호화 검색 결과와 비교할 기준값입니다. 서버가 질의 벡터를 그대로 보므로 실제 환자 데이터에는 쓰지 않습니다. `ckks-hec3` 는 요청·응답 모양만 정해 두었고, 이 서버와 BlindMatchCore 를 잇는 코드는 아직 없습니다. 연결할 자리는 `app/engines.py` 의 `CoreEngine.match` 입니다. Interface-의 CKKS 화면은 이 서버를 거치지 않고 BlindMatchCore 를 직접 실행합니다.
+
+```text
+app/
+  main.py        라우트 (/health, /v1/meta, /v1/datasets, /v1/search)
+  config.py      환경 변수 설정
+  store.py       파일 기반 DB 적재 (database.npy, database_ids.csv)
+  datasets.py    일괄 등록 스냅샷과 모드별 활성 버전
+  engines.py     평문 검색 엔진, CKKS 엔진 연결 자리
+  schemas.py     검색 요청·응답 모양
+  middleware.py  요청 본문 크기 제한
+  errors.py      오류 응답
+tests/           pytest 테스트
+```
 
 ## 이 서버가 받지 않는 것
 
@@ -26,7 +41,7 @@
 
 ## 실행
 
-Python 3.12 기준입니다. 먼저 Medical-Data-Pipeline 에서 `python preprocess.py --pad-to 32 --query-count 20` 을 실행해 산출물 폴더(`data/processed/heart`)를 만듭니다.
+Python 3.12 기준이며, 의존성은 `requirements.txt`(FastAPI, NumPy, Uvicorn)에 있습니다. 명령은 Windows PowerShell 기준이고, Medical-Data-Pipeline 을 이 저장소와 같은 상위 폴더에 둔 것으로 가정합니다. 먼저 Medical-Data-Pipeline 에서 `python preprocess.py --pad-to 32 --query-count 20` 을 실행해 산출물 폴더(`data/processed/heart`)를 만듭니다.
 
 ```powershell
 python -m venv .venv
@@ -36,6 +51,18 @@ $env:VEIL_DATA_DIR = "..\Medical-Data-Pipeline\data\processed\heart"
 ```
 
 기존 파일 기반 검색은 그대로 사용할 수 있습니다. 파일이 일부만 있거나 형식이 맞지 않으면 서버는 시작하지 않습니다.
+
+### heart + diabetes 함께 실행하기
+
+BlindMatchCore `feat/blind-match-32d`의 diabetes 실험은 **64차원** L2 정규화 벡터(전체 101,746건, 샘플 1,004건)를 씁니다. heart(32D)를 기본 DB로 두고 diabetes 산출물 폴더를 추가로 적재하면 두 DB를 한 서버에서 검색할 수 있습니다. diabetes 산출물은 Medical-Data-Pipeline 에서 `python preprocess.py --dataset diabetes --query-count 20` 으로 만듭니다(`data/processed/diabetes`). 폴더마다 `database.npy`, `database_ids.csv`(머리글 `record_id`), `metadata.json`(`"dataset": "diabetes"`)이 있어야 합니다.
+
+```powershell
+$env:VEIL_DATA_DIR = "..\Medical-Data-Pipeline\data\processed\heart"
+$env:VEIL_EXTRA_DATA_DIRS = "..\Medical-Data-Pipeline\data\processed\diabetes"
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8200
+```
+
+검색 요청에 `"dataset": "diabetes"`를 넣으면 diabetes DB를, 생략하면 기존처럼 기본 DB(또는 활성 등록본)를 검색합니다. 그래서 heart 화면과 기존 클라이언트는 바뀌지 않습니다. 이름은 각 폴더 `metadata.json`의 `dataset` 값이며, 추가 폴더의 이름이 없거나 겹치면 서버가 시작하지 않습니다. 10만 건 DB에서도 전체 정렬 없이 Top-K만 골라 동점 규칙(먼저 등록된 기록 우선)은 그대로 지킵니다.
 
 ### Interface-에서 새 DB 등록하기
 
@@ -50,7 +77,7 @@ $env:VEIL_DATASET_DIR = ".local/datasets"
 
 Interface-의 `/datasets/register`에서 CSV를 등록하고 `/datasets/`에서 등록 DB를 검색합니다. UI 설정과 CSV 형식은 [Interface- README](https://github.com/VEIL010/Interface-)를 참고하세요.
 
-등록 키가 설정되어 있고 기존 DB 파일이 전혀 없으면 빈 서버로 시작합니다. 등록 전 `/v1/meta`의 `dataset`과 `active`는 `null`, 검색은 `409 dataset_not_registered`입니다. 등록된 스냅샷이 있으면 재시작 때 해당 버전을 우선 복원합니다. 손상된 활성 스냅샷을 기존 DB로 조용히 대체하지 않습니다.
+등록 키가 설정되어 있고 기존 DB 파일이 전혀 없으면 빈 서버로 시작합니다. 등록 전 `/v1/meta`의 `dataset`과 `active`는 `null`, 검색은 `409 dataset_not_registered`입니다. 등록된 스냅샷이 있으면 재시작 때 해당 버전을 우선 복원합니다. heart 모드 등록본이 활성인 채로 재시작하면 `VEIL_DATA_DIR`의 기본 파일 DB는 적재하지 않습니다(`VEIL_EXTRA_DATA_DIRS`는 그대로 적재). 손상된 활성 스냅샷을 기존 DB로 조용히 대체하지 않습니다.
 
 | 환경 변수 | 기본값 | 설명 |
 | --- | --- | --- |
@@ -66,17 +93,7 @@ Interface-의 `/datasets/register`에서 CSV를 등록하고 `/datasets/`에서 
 
 ## API
 
-### heart + diabetes 함께 실행하기
-
-BlindMatchCore `feat/blind-match-32d`의 diabetes 실험은 **64차원** L2 정규화 벡터(전체 101,746건, 샘플 1,004건)를 씁니다. heart(32D)를 기본 DB로 두고 diabetes 산출물 폴더를 추가로 적재하면 두 DB를 한 서버에서 검색할 수 있습니다. 폴더마다 `database.npy`, `database_ids.csv`(머리글 `record_id`), `metadata.json`(`"dataset": "diabetes"`)이 있어야 합니다.
-
-```powershell
-$env:VEIL_DATA_DIR = "..\Medical-Data-Pipeline\data\processed\heart"
-$env:VEIL_EXTRA_DATA_DIRS = "..\Medical-Data-Pipeline\data\processed\diabetes"
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8200
-```
-
-검색 요청에 `"dataset": "diabetes"`를 넣으면 diabetes DB를, 생략하면 기존처럼 기본 DB(또는 활성 등록본)를 검색합니다. 그래서 heart 화면과 기존 클라이언트는 바뀌지 않습니다. 이름은 각 폴더 `metadata.json`의 `dataset` 값이며, 없거나 겹치면 서버가 시작하지 않습니다. 10만 건 DB에서도 전체 정렬 없이 Top-K만 골라 동점 규칙(먼저 등록된 기록 우선)은 그대로 지킵니다.
+`VEIL_API_KEY`를 설정했다면 `/v1/*` 요청에 `X-API-Key` 헤더가 필요합니다. 설정하지 않으면 검색·메타 API는 인증 없이 열리고, 등록 전용 키도 없으면 등록 API는 503입니다.
 
 ### `GET /health`
 
@@ -89,22 +106,23 @@ $env:VEIL_EXTRA_DATA_DIRS = "..\Medical-Data-Pipeline\data\processed\diabetes"
   "service": "veil-medical-search-api",
   "version": "0.2.0",
   "dataset": {"name": "heart", "records": 283, "dimension": 32},
-  "schemes": [
-    {"name": "plaintext", "encrypted": false, "connected": true},
-    {"name": "ckks-hec3", "encrypted": true, "connected": false}
-  ],
   "datasets": [
     {"name": "heart", "records": 283, "dimension": 32, "default": true},
     {"name": "diabetes", "records": 101746, "dimension": 64, "default": false}
   ],
+  "schemes": [
+    {"name": "plaintext", "encrypted": false, "connected": true},
+    {"name": "ckks-hec3", "encrypted": true, "connected": false}
+  ],
   "limits": {"max_top_k": 50},
   "active": null,
+  "active_by_mode": {},
   "encrypted": false,
   "mode": "local_plaintext"
 }
 ```
 
-`active`는 기존 파일 DB일 때 `null`, 일괄 등록 후에는 아래 등록 응답의 메타데이터입니다. `dataset`은 현재 검색에 사용하는 DB이며, 일괄 등록본이 기존 파일 DB보다 우선합니다.
+`active`는 기존 파일 DB일 때 `null`, 일괄 등록 후에는 아래 등록 응답의 메타데이터입니다. `dataset`은 현재 검색에 사용하는 DB이며, 일괄 등록본이 기존 파일 DB보다 우선합니다. `datasets`는 검색 요청의 `dataset`으로 고를 수 있는 파일 기반 DB 목록이고, `active_by_mode`는 모드별 활성 등록본입니다(등록 전에는 `{}`).
 
 ### `POST /v1/datasets` — 벡터 DB 일괄 등록
 
@@ -234,9 +252,9 @@ $env:VEIL_EXTRA_DATA_DIRS = "..\Medical-Data-Pipeline\data\processed\diabetes"
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-테스트는 임시 폴더에 작은 합성 DB를 만들어 씁니다. 실제 파이프라인 산출물과 맞춰 보려면 폴더를 지정합니다. 이 경우 파이프라인이 저장한 `plaintext_topk.csv` 와 순위·점수가 같은지 20개 질의 전부 확인합니다.
+테스트는 임시 폴더에 작은 합성 DB를 만들어 씁니다. 일괄 등록 테스트는 인증·잘못된 입력·스트리밍 본문 크기·DB 교체·이전 질의 거부·저장 실패 복구·재시작 복원·기존 검색 호환성을 검증합니다.
 
-일괄 등록 테스트는 인증·잘못된 입력·스트리밍 본문 크기·DB 교체·이전 질의 거부·저장 실패 복구·재시작 복원·기존 검색 호환성을 검증합니다.
+실제 파이프라인 산출물과 맞춰 보려면 폴더를 지정합니다. 이 경우 파이프라인이 저장한 `plaintext_topk.csv` 와 순위·점수가 같은지 20개 질의 전부 확인합니다. 지정하지 않으면 이 테스트는 건너뜁니다.
 
 ```powershell
 $env:VEIL_TEST_DATA_DIR = "..\Medical-Data-Pipeline\data\processed\heart"
@@ -249,3 +267,7 @@ $env:VEIL_TEST_DATA_DIR = "..\Medical-Data-Pipeline\data\processed\heart"
 - 요청 횟수 제한. 평문 방식에서는 점수를 반복 조회해 등록 벡터를 추정할 수 있으므로, 외부에 열기 전에 필요합니다.
 - TLS. 앞단 프록시에서 처리하는 것을 전제로 합니다.
 - 상세 기록 조회와 접근 기록. 이 서버는 기록 ID와 점수만 돌려줍니다.
+
+## 라이선스
+
+[MIT](LICENSE)
