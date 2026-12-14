@@ -208,7 +208,7 @@ Interface-의 `/datasets/register`에서 CSV를 등록하고 `/datasets/`에서 
 
 등록 DB의 검색 응답에는 `dataset_id`가 추가됩니다. 기존 파일 DB는 이전 요청·응답 형식을 유지합니다. 기존 전처리기를 쓰는 화면에서 DB 교체 이후 버전 없이 검색하면, 다른 전처리 공간의 벡터끼리 비교하지 않도록 거부됩니다.
 
-### `POST /v1/search` — 암호화 검색 (미연결)
+### `POST /v1/search` — 암호화 검색
 
 ```json
 {"scheme": "ckks-hec3", "payload": "<BlindMatchCore 가 만든 질의 암호문, base64>"}
@@ -260,13 +260,6 @@ Interface-의 `/datasets/register`에서 CSV를 등록하고 `/datasets/`에서 
 $env:VEIL_TEST_DATA_DIR = "..\Medical-Data-Pipeline\data\processed\heart"
 .\.venv\Scripts\python.exe -m pytest
 ```
-
-## 아직 없는 것
-
-- 암호화 검색 (BlindMatchCore 연결)
-- 요청 횟수 제한. 평문 방식에서는 점수를 반복 조회해 등록 벡터를 추정할 수 있으므로, 외부에 열기 전에 필요합니다.
-- TLS. 앞단 프록시에서 처리하는 것을 전제로 합니다.
-- 상세 기록 조회와 접근 기록. 이 서버는 기록 ID와 점수만 돌려줍니다.
 
 ## 라이선스
 
